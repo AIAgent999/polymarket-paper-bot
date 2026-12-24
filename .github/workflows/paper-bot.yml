@@ -1,0 +1,33 @@
+name: paper-bot
+on:
+  schedule:
+    - cron: '7 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: paper-bot
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: connectivity check
+        run: |
+          python3 -c "import urllib.request; print('gamma', urllib.request.urlopen('https://gamma-api.polymarket.com/events?slug=btc-updown-5m-1798051500', timeout=15).status)"
+          python3 -c "import urllib.request; print('coinbase', urllib.request.urlopen('https://api.exchange.coinbase.com/products/BTC-USD/ticker', timeout=15).status)"
+      - name: run paper bot
+        run: timeout 20400 python3 -u paper_bot.py || true
+      - name: commit ledger
+        if: always()
+        run: |
+          git config user.name "paper-bot"
+          git config user.email "paper-bot@users.noreply.github.com"
+          git add ledger.jsonl
+          git diff --cached --quiet || git commit -m "ledger update $(date -u +%FT%TZ)"
+          git push
