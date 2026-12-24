@@ -65,7 +65,11 @@ def spot_price():
         d = get_json("https://api.exchange.coinbase.com/products/BTC-USD/ticker", timeout=8)
         _spot_cache.update(ts=now, price=float(d["price"]))
     except Exception:
-        pass
+        try:  # Coinbase 403s some cloud IPs (GitHub Actions); Binance vision fallback
+            d = get_json("https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT", timeout=8)
+            _spot_cache.update(ts=now, price=float(d["price"]))
+        except Exception:
+            pass
     return _spot_cache["price"]
 
 def window_open_spot(ts):
@@ -77,6 +81,14 @@ def window_open_spot(ts):
         for c in d:  # [time, low, high, open, close, volume]
             if int(c[0]) == ts:
                 return float(c[3])
+    except Exception:
+        pass
+    try:  # Binance vision fallback (Coinbase 403 on some cloud IPs)
+        d = get_json("https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT"
+                     f"&interval=1m&startTime={ts*1000}&endTime={(ts+60)*1000}", timeout=8)
+        for c in d:  # [openTime, open, high, low, close, ...]
+            if int(c[0]) == ts * 1000:
+                return float(c[1])
     except Exception:
         pass
     return None
