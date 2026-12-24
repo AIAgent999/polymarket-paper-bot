@@ -19,7 +19,7 @@ jobs:
           python-version: '3.12'
       - name: connectivity check
         run: |
-          python3 -c "import urllib.request; print('gamma', urllib.request.urlopen('https://gamma-api.polymarket.com/events?slug=btc-updown-5m-0', timeout=15).status)"
+          python3 -c "import urllib.request; print('gamma', urllib.request.urlopen('https://gamma-api.polymarket.com/events?slug=btc-updown-5m-1798051500', timeout=15).status)"
           python3 -c "import urllib.request; print('binance', urllib.request.urlopen('https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT', timeout=15).status)"
       - name: run paper bot
         run: timeout 20400 python3 -u paper_bot.py || true
