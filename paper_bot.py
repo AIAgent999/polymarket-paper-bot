@@ -267,28 +267,29 @@ def trade_window(w, now):
         if qty >= 5:
             pr["pending"] = {"qty": qty, "exec_ts": now + 3, "signal_cost": pair_cost}
 
-    # 2) mm_maker: bids 2c below mid, requote 60s, cap 50/side
-    mm = w["mm_maker"]
-    if 15 <= elapsed <= 270:
-        if now - mm["quote_ts"] >= 60:
-            mid_u = (bu["bid"] + bu["ask"]) / 2
-            mid_d = (bd["bid"] + bd["ask"]) / 2
-            mm["quote_up"] = round(mid_u - 0.02, 3) if (mm["shares_up"] < 50 and 0.07 <= mid_u <= 0.93 and elapsed <= 240) else None
-            mm["quote_down"] = round(mid_d - 0.02, 3) if (mm["shares_down"] < 50 and 0.07 <= mid_d <= 0.93 and elapsed <= 240) else None
-            mm["quote_ts"] = now
-        for side, bk in (("up", bu), ("down", bd)):
-            q = mm[f"quote_{side}"]
-            held = mm[f"shares_{side}"]
-            if q is not None and held < 50 and bk["ask"] <= q:
-                qty = min(50 - held, bk["ask_sz"], 25.0)
-                if qty >= 1:
-                    mm[f"shares_{side}"] += qty
-                    mm["cost"] += qty * q
-                    mm["est_rebate"] += qty * fee_per_share(q) * 0.2
-                    mm["fills"] += 1
-                    log(f"[{w['slug']}] mm_maker fill {side} {qty:.1f} @ {q:.3f} (ask {bk['ask']:.3f})")
-                    if mm[f"shares_{side}"] >= 50:
-                        mm[f"quote_{side}"] = None
+    if False:  # disabled 2026-12-25 Reese: judged negative past 100 windows
+        # 2) mm_maker: bids 2c below mid, requote 60s, cap 50/side
+        mm = w["mm_maker"]
+        if 15 <= elapsed <= 270:
+            if now - mm["quote_ts"] >= 60:
+                mid_u = (bu["bid"] + bu["ask"]) / 2
+                mid_d = (bd["bid"] + bd["ask"]) / 2
+                mm["quote_up"] = round(mid_u - 0.02, 3) if (mm["shares_up"] < 50 and 0.07 <= mid_u <= 0.93 and elapsed <= 240) else None
+                mm["quote_down"] = round(mid_d - 0.02, 3) if (mm["shares_down"] < 50 and 0.07 <= mid_d <= 0.93 and elapsed <= 240) else None
+                mm["quote_ts"] = now
+            for side, bk in (("up", bu), ("down", bd)):
+                q = mm[f"quote_{side}"]
+                held = mm[f"shares_{side}"]
+                if q is not None and held < 50 and bk["ask"] <= q:
+                    qty = min(50 - held, bk["ask_sz"], 25.0)
+                    if qty >= 1:
+                        mm[f"shares_{side}"] += qty
+                        mm["cost"] += qty * q
+                        mm["est_rebate"] += qty * fee_per_share(q) * 0.2
+                        mm["fills"] += 1
+                        log(f"[{w['slug']}] mm_maker fill {side} {qty:.1f} @ {q:.3f} (ask {bk['ask']:.3f})")
+                        if mm[f"shares_{side}"] >= 50:
+                            mm[f"quote_{side}"] = None
 
     # 3) underdog: tweet claim, $20 once per window
     ud = w["underdog"]
@@ -317,153 +318,155 @@ def trade_window(w, now):
         if elapsed > 270:
             uh["done"] = True
 
-    # 3c) underdog_tp: 30-40c entry, take profit selling all at bid >= 60c
-    ut = w.setdefault("underdog_tp", {"done": False, "side": None, "shares": 0.0,
-                                      "cost": 0.0, "fees": 0.0, "proceeds": 0.0,
-                                      "exited": False})
-    if not ut["done"] and elapsed >= 30:
-        for side, bk in (("up", bu), ("down", bd)):
-            if 0.30 <= bk["ask"] <= 0.40:
-                qty = 20.0 / bk["ask"]
-                ut.update(done=True, side=side, shares=qty,
-                          cost=20.0, fees=qty * fee_per_share(bk["ask"]))
-                log(f"[{w['slug']}] underdog_tp buy {side} {qty:.1f} @ {bk['ask']:.3f} ($20)")
-                break
-        if elapsed > 270:
-            ut["done"] = True
-    elif ut["done"] and ut["side"] and not ut["exited"] and elapsed <= 290:
-        bk = bu if ut["side"] == "up" else bd
-        if bk["bid"] >= 0.60:
-            qty = min(ut["shares"], bk["bid_sz"]) if bk.get("bid_sz") else ut["shares"]
-            if qty >= ut["shares"] * 0.99:
-                ut["proceeds"] = ut["shares"] * bk["bid"]
-                ut["fees"] += ut["shares"] * fee_per_share(bk["bid"])
-                ut["exited"] = True
-                log(f"[{w['slug']}] underdog_tp sell {ut['shares']:.1f} @ {bk['bid']:.3f} (take profit)")
-
-    # 3d) spot_lead: buy side whose model prob (spot vs window open) beats
-    # ask+fee by >= 7c; $20 once per window, elapsed 30..270
-    sl = w.setdefault("spot_lead", {"done": False, "side": None, "shares": 0.0,
-                                    "cost": 0.0, "fees": 0.0, "open_spot": None,
-                                    "entry_spot": None, "entry_prob": None,
-                                    "entry_ask": None})
-    if not sl["done"] and 30 <= elapsed <= 270:
-        if sl["open_spot"] is None:
-            sl["open_spot"] = window_open_spot(ts)
-        spot = spot_price() if sl["open_spot"] else None
-        if spot:
-            pu = prob_up(spot, sl["open_spot"], 300 - elapsed)
-            for side, bk, p in (("up", bu, pu), ("down", bd, 1 - pu)):
-                edge = p - bk["ask"] - fee_per_share(bk["ask"])
-                if edge >= 0.07 and 0.05 <= bk["ask"] <= 0.95:
-                    qty = 20.0 / bk["ask"]
-                    sl.update(done=True, side=side, shares=qty, cost=20.0,
-                              fees=qty * fee_per_share(bk["ask"]),
-                              entry_spot=spot, entry_prob=round(p, 4),
-                              entry_ask=bk["ask"])
-                    log(f"[{w['slug']}] spot_lead buy {side} {qty:.1f} @ {bk['ask']:.3f} "
-                        f"prob={p:.3f} edge={edge:.3f} spot={spot:.2f} open={sl['open_spot']:.2f}")
-                    break
-        if elapsed > 265:
-            sl["done"] = True
-
-    # 4) sharpe_small: fixed 49c maker bids both sides, cap 40/side,
-    #    sell matched pairs intra-window when pair bid net of fees >= 1.01
-    ss = w.setdefault("sharpe_small", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
-                                       "fees": 0.0, "proceeds": 0.0, "est_rebate": 0.0,
-                                       "fills": 0, "exits": 0})
-    if elapsed <= 270:
-        for side, bk in (("up", bu), ("down", bd)):
-            held = ss[f"shares_{side}"]
-            if held < 40 and bk["ask"] <= 0.49:
-                qty = min(40 - held, bk["ask_sz"], 20.0)
-                if qty >= 1:
-                    ss[f"shares_{side}"] += qty
-                    ss["cost"] += qty * 0.49
-                    ss["est_rebate"] += qty * fee_per_share(0.49) * 0.2
-                    ss["fills"] += 1
-                    log(f"[{w['slug']}] sharpe_small fill {side} {qty:.1f} @ 0.490 (ask {bk['ask']:.3f})")
-    pairs = min(ss["shares_up"], ss["shares_down"])
-    if pairs >= 10 and elapsed <= 285:
-        sell_net = (bu["bid"] + bd["bid"]
-                    - fee_per_share(bu["bid"]) - fee_per_share(bd["bid"]))
-        if sell_net >= 1.01:
-            qty = min(pairs, bu["bid_sz"], bd["bid_sz"])
-            if qty >= 5:
-                ss["shares_up"] -= qty; ss["shares_down"] -= qty
-                ss["proceeds"] += qty * (bu["bid"] + bd["bid"])
-                ss["fees"] += qty * (fee_per_share(bu["bid"]) + fee_per_share(bd["bid"]))
-                ss["exits"] += 1
-                log(f"[{w['slug']}] sharpe_small EXIT {qty:.1f} pairs @ bid {bu['bid']:.3f}+{bd['bid']:.3f} net/pair {sell_net:.4f}")
-
-    # 5) sharpe_v2 (2026-12-16): sharpe_small + inventory control.
-    #    Ledger evidence: balanced windows +$51.83, one-sided -$1,436.52.
-    #    Stop quoting the heavy side at imbalance>=20; after 150s hedge a
-    #    naked leg by taking the other side if ask<=0.55.
-    sv = w.setdefault("sharpe_v2", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
-                                    "fees": 0.0, "proceeds": 0.0, "est_rebate": 0.0,
-                                    "fills": 0, "exits": 0, "hedges": 0})
-    if elapsed <= 270:
-        imb = sv["shares_up"] - sv["shares_down"]
-        for side, bk in (("up", bu), ("down", bd)):
-            held = sv[f"shares_{side}"]
-            heavy = (side == "up" and imb >= 20) or (side == "down" and imb <= -20)
-            if not heavy and held < 40 and bk["ask"] <= 0.49:
-                qty = min(40 - held, bk["ask_sz"], 20.0)
-                if qty >= 1:
-                    sv[f"shares_{side}"] += qty
-                    sv["cost"] += qty * 0.49
-                    sv["est_rebate"] += qty * fee_per_share(0.49) * 0.2
-                    sv["fills"] += 1
-        imb = sv["shares_up"] - sv["shares_down"]
-        if elapsed >= 150 and abs(imb) >= 20:
-            side, bk = ("down", bd) if imb > 0 else ("up", bu)
-            if bk["ask"] <= 0.55:
-                qty = min(abs(imb), bk["ask_sz"])
-                if qty >= 5:
-                    sv[f"shares_{side}"] += qty
-                    sv["cost"] += qty * bk["ask"]
-                    sv["fees"] += qty * fee_per_share(bk["ask"])
-                    sv["hedges"] += 1
-                    log(f"[{w['slug']}] sharpe_v2 HEDGE {side} {qty:.1f} @ {bk['ask']:.3f}")
-    pairs = min(sv["shares_up"], sv["shares_down"])
-    if pairs >= 10 and elapsed <= 285:
-        sell_net = (bu["bid"] + bd["bid"] - fee_per_share(bu["bid"]) - fee_per_share(bd["bid"]))
-        if sell_net >= 1.01:
-            qty = min(pairs, bu["bid_sz"], bd["bid_sz"])
-            if qty >= 5:
-                sv["shares_up"] -= qty; sv["shares_down"] -= qty
-                sv["proceeds"] += qty * (bu["bid"] + bd["bid"])
-                sv["fees"] += qty * (fee_per_share(bu["bid"]) + fee_per_share(bd["bid"]))
-                sv["exits"] += 1
-
-    # 6) mm_v2 (2026-12-16): wider quotes (4c below mid), mid band 0.25-0.75,
-    #    stop heavy side at imbalance>=25. mm_maker balanced windows still
-    #    lost (-$320) -> 2c spread too tight vs adverse selection.
-    mv = w.setdefault("mm_v2", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
-                                "fees": 0.0, "est_rebate": 0.0, "fills": 0,
-                                "quote_up": None, "quote_down": None, "quote_ts": 0})
-    if 15 <= elapsed <= 270:
-        if now - mv["quote_ts"] >= 60:
-            imb = mv["shares_up"] - mv["shares_down"]
+    if False:  # disabled 2026-12-25 Reese: judged negative past 100 windows
+        # 3c) underdog_tp: 30-40c entry, take profit selling all at bid >= 60c
+        ut = w.setdefault("underdog_tp", {"done": False, "side": None, "shares": 0.0,
+                                          "cost": 0.0, "fees": 0.0, "proceeds": 0.0,
+                                          "exited": False})
+        if not ut["done"] and elapsed >= 30:
             for side, bk in (("up", bu), ("down", bd)):
-                mid = (bk["bid"] + bk["ask"]) / 2
-                heavy = (side == "up" and imb >= 25) or (side == "down" and imb <= -25)
-                mv[f"quote_{side}"] = (round(mid - 0.04, 3)
-                    if (not heavy and mv[f"shares_{side}"] < 50 and 0.25 <= mid <= 0.75 and elapsed <= 240)
-                    else None)
-            mv["quote_ts"] = now
-        for side, bk in (("up", bu), ("down", bd)):
-            q = mv[f"quote_{side}"]; held = mv[f"shares_{side}"]
-            if q is not None and held < 50 and bk["ask"] <= q:
-                qty = min(50 - held, bk["ask_sz"], 25.0)
-                if qty >= 1:
-                    mv[f"shares_{side}"] += qty
-                    mv["cost"] += qty * q
-                    mv["est_rebate"] += qty * fee_per_share(q) * 0.2
-                    mv["fills"] += 1
-                    if mv[f"shares_{side}"] >= 50:
-                        mv[f"quote_{side}"] = None
+                if 0.30 <= bk["ask"] <= 0.40:
+                    qty = 20.0 / bk["ask"]
+                    ut.update(done=True, side=side, shares=qty,
+                              cost=20.0, fees=qty * fee_per_share(bk["ask"]))
+                    log(f"[{w['slug']}] underdog_tp buy {side} {qty:.1f} @ {bk['ask']:.3f} ($20)")
+                    break
+            if elapsed > 270:
+                ut["done"] = True
+        elif ut["done"] and ut["side"] and not ut["exited"] and elapsed <= 290:
+            bk = bu if ut["side"] == "up" else bd
+            if bk["bid"] >= 0.60:
+                qty = min(ut["shares"], bk["bid_sz"]) if bk.get("bid_sz") else ut["shares"]
+                if qty >= ut["shares"] * 0.99:
+                    ut["proceeds"] = ut["shares"] * bk["bid"]
+                    ut["fees"] += ut["shares"] * fee_per_share(bk["bid"])
+                    ut["exited"] = True
+                    log(f"[{w['slug']}] underdog_tp sell {ut['shares']:.1f} @ {bk['bid']:.3f} (take profit)")
+
+        # 3d) spot_lead: buy side whose model prob (spot vs window open) beats
+        # ask+fee by >= 7c; $20 once per window, elapsed 30..270
+        sl = w.setdefault("spot_lead", {"done": False, "side": None, "shares": 0.0,
+                                        "cost": 0.0, "fees": 0.0, "open_spot": None,
+                                        "entry_spot": None, "entry_prob": None,
+                                        "entry_ask": None})
+        if not sl["done"] and 30 <= elapsed <= 270:
+            if sl["open_spot"] is None:
+                sl["open_spot"] = window_open_spot(ts)
+            spot = spot_price() if sl["open_spot"] else None
+            if spot:
+                pu = prob_up(spot, sl["open_spot"], 300 - elapsed)
+                for side, bk, p in (("up", bu, pu), ("down", bd, 1 - pu)):
+                    edge = p - bk["ask"] - fee_per_share(bk["ask"])
+                    if edge >= 0.07 and 0.05 <= bk["ask"] <= 0.95:
+                        qty = 20.0 / bk["ask"]
+                        sl.update(done=True, side=side, shares=qty, cost=20.0,
+                                  fees=qty * fee_per_share(bk["ask"]),
+                                  entry_spot=spot, entry_prob=round(p, 4),
+                                  entry_ask=bk["ask"])
+                        log(f"[{w['slug']}] spot_lead buy {side} {qty:.1f} @ {bk['ask']:.3f} "
+                            f"prob={p:.3f} edge={edge:.3f} spot={spot:.2f} open={sl['open_spot']:.2f}")
+                        break
+            if elapsed > 265:
+                sl["done"] = True
+
+    if False:  # disabled 2026-12-25 Reese: judged negative past 100 windows
+        # 4) sharpe_small: fixed 49c maker bids both sides, cap 40/side,
+        #    sell matched pairs intra-window when pair bid net of fees >= 1.01
+        ss = w.setdefault("sharpe_small", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
+                                           "fees": 0.0, "proceeds": 0.0, "est_rebate": 0.0,
+                                           "fills": 0, "exits": 0})
+        if elapsed <= 270:
+            for side, bk in (("up", bu), ("down", bd)):
+                held = ss[f"shares_{side}"]
+                if held < 40 and bk["ask"] <= 0.49:
+                    qty = min(40 - held, bk["ask_sz"], 20.0)
+                    if qty >= 1:
+                        ss[f"shares_{side}"] += qty
+                        ss["cost"] += qty * 0.49
+                        ss["est_rebate"] += qty * fee_per_share(0.49) * 0.2
+                        ss["fills"] += 1
+                        log(f"[{w['slug']}] sharpe_small fill {side} {qty:.1f} @ 0.490 (ask {bk['ask']:.3f})")
+        pairs = min(ss["shares_up"], ss["shares_down"])
+        if pairs >= 10 and elapsed <= 285:
+            sell_net = (bu["bid"] + bd["bid"]
+                        - fee_per_share(bu["bid"]) - fee_per_share(bd["bid"]))
+            if sell_net >= 1.01:
+                qty = min(pairs, bu["bid_sz"], bd["bid_sz"])
+                if qty >= 5:
+                    ss["shares_up"] -= qty; ss["shares_down"] -= qty
+                    ss["proceeds"] += qty * (bu["bid"] + bd["bid"])
+                    ss["fees"] += qty * (fee_per_share(bu["bid"]) + fee_per_share(bd["bid"]))
+                    ss["exits"] += 1
+                    log(f"[{w['slug']}] sharpe_small EXIT {qty:.1f} pairs @ bid {bu['bid']:.3f}+{bd['bid']:.3f} net/pair {sell_net:.4f}")
+
+        # 5) sharpe_v2 (2026-12-16): sharpe_small + inventory control.
+        #    Ledger evidence: balanced windows +$51.83, one-sided -$1,436.52.
+        #    Stop quoting the heavy side at imbalance>=20; after 150s hedge a
+        #    naked leg by taking the other side if ask<=0.55.
+        sv = w.setdefault("sharpe_v2", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
+                                        "fees": 0.0, "proceeds": 0.0, "est_rebate": 0.0,
+                                        "fills": 0, "exits": 0, "hedges": 0})
+        if elapsed <= 270:
+            imb = sv["shares_up"] - sv["shares_down"]
+            for side, bk in (("up", bu), ("down", bd)):
+                held = sv[f"shares_{side}"]
+                heavy = (side == "up" and imb >= 20) or (side == "down" and imb <= -20)
+                if not heavy and held < 40 and bk["ask"] <= 0.49:
+                    qty = min(40 - held, bk["ask_sz"], 20.0)
+                    if qty >= 1:
+                        sv[f"shares_{side}"] += qty
+                        sv["cost"] += qty * 0.49
+                        sv["est_rebate"] += qty * fee_per_share(0.49) * 0.2
+                        sv["fills"] += 1
+            imb = sv["shares_up"] - sv["shares_down"]
+            if elapsed >= 150 and abs(imb) >= 20:
+                side, bk = ("down", bd) if imb > 0 else ("up", bu)
+                if bk["ask"] <= 0.55:
+                    qty = min(abs(imb), bk["ask_sz"])
+                    if qty >= 5:
+                        sv[f"shares_{side}"] += qty
+                        sv["cost"] += qty * bk["ask"]
+                        sv["fees"] += qty * fee_per_share(bk["ask"])
+                        sv["hedges"] += 1
+                        log(f"[{w['slug']}] sharpe_v2 HEDGE {side} {qty:.1f} @ {bk['ask']:.3f}")
+        pairs = min(sv["shares_up"], sv["shares_down"])
+        if pairs >= 10 and elapsed <= 285:
+            sell_net = (bu["bid"] + bd["bid"] - fee_per_share(bu["bid"]) - fee_per_share(bd["bid"]))
+            if sell_net >= 1.01:
+                qty = min(pairs, bu["bid_sz"], bd["bid_sz"])
+                if qty >= 5:
+                    sv["shares_up"] -= qty; sv["shares_down"] -= qty
+                    sv["proceeds"] += qty * (bu["bid"] + bd["bid"])
+                    sv["fees"] += qty * (fee_per_share(bu["bid"]) + fee_per_share(bd["bid"]))
+                    sv["exits"] += 1
+
+        # 6) mm_v2 (2026-12-16): wider quotes (4c below mid), mid band 0.25-0.75,
+        #    stop heavy side at imbalance>=25. mm_maker balanced windows still
+        #    lost (-$320) -> 2c spread too tight vs adverse selection.
+        mv = w.setdefault("mm_v2", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
+                                    "fees": 0.0, "est_rebate": 0.0, "fills": 0,
+                                    "quote_up": None, "quote_down": None, "quote_ts": 0})
+        if 15 <= elapsed <= 270:
+            if now - mv["quote_ts"] >= 60:
+                imb = mv["shares_up"] - mv["shares_down"]
+                for side, bk in (("up", bu), ("down", bd)):
+                    mid = (bk["bid"] + bk["ask"]) / 2
+                    heavy = (side == "up" and imb >= 25) or (side == "down" and imb <= -25)
+                    mv[f"quote_{side}"] = (round(mid - 0.04, 3)
+                        if (not heavy and mv[f"shares_{side}"] < 50 and 0.25 <= mid <= 0.75 and elapsed <= 240)
+                        else None)
+                mv["quote_ts"] = now
+            for side, bk in (("up", bu), ("down", bd)):
+                q = mv[f"quote_{side}"]; held = mv[f"shares_{side}"]
+                if q is not None and held < 50 and bk["ask"] <= q:
+                    qty = min(50 - held, bk["ask_sz"], 25.0)
+                    if qty >= 1:
+                        mv[f"shares_{side}"] += qty
+                        mv["cost"] += qty * q
+                        mv["est_rebate"] += qty * fee_per_share(q) * 0.2
+                        mv["fills"] += 1
+                        if mv[f"shares_{side}"] >= 50:
+                            mv[f"quote_{side}"] = None
 
     # 7) pair_real2 (2026-12-16): deeper signal (<0.985) + complete second
     #    leg up to 1.02 total (cap loss 2c/pair instead of naked variance).
@@ -500,77 +503,78 @@ def trade_window(w, now):
         if qty >= 5:
             p2["pending"] = {"qty": qty, "exec_ts": now + 3, "signal_cost": pair_cost}
 
-    # 8) sharpe_v3 (2026-12-18): only trade balanced-likely windows.
-    #    Evidence: balanced windows profit (sharpe_small +$55/77, mm_v2
-    #    +$19.75/8), one-sided windows are the entire loss. So: quote 49c
-    #    only in first 120s and only while both mids in [0.40,0.60],
-    #    imbalance stop at 10, hedge naked>=10 after 120s if ask<=0.53,
-    #    cap 30/side.
-    s3 = w.setdefault("sharpe_v3", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
-                                    "fees": 0.0, "proceeds": 0.0, "est_rebate": 0.0,
-                                    "fills": 0, "exits": 0, "hedges": 0})
-    mid_u3 = (bu["bid"] + bu["ask"]) / 2
-    mid_d3 = (bd["bid"] + bd["ask"]) / 2
-    if elapsed <= 120 and 0.40 <= mid_u3 <= 0.60 and 0.40 <= mid_d3 <= 0.60:
-        imb = s3["shares_up"] - s3["shares_down"]
-        for side, bk in (("up", bu), ("down", bd)):
-            held = s3[f"shares_{side}"]
-            heavy = (side == "up" and imb >= 10) or (side == "down" and imb <= -10)
-            if not heavy and held < 30 and bk["ask"] <= 0.49:
-                qty = min(30 - held, bk["ask_sz"], 15.0)
-                if qty >= 1:
-                    s3[f"shares_{side}"] += qty
-                    s3["cost"] += qty * 0.49
-                    s3["est_rebate"] += qty * fee_per_share(0.49) * 0.2
-                    s3["fills"] += 1
-    imb = s3["shares_up"] - s3["shares_down"]
-    if elapsed >= 120 and abs(imb) >= 10 and elapsed <= 270:
-        side, bk = ("down", bd) if imb > 0 else ("up", bu)
-        if bk["ask"] <= 0.53:
-            qty = min(abs(imb), bk["ask_sz"])
-            if qty >= 5:
-                s3[f"shares_{side}"] += qty
-                s3["cost"] += qty * bk["ask"]
-                s3["fees"] += qty * fee_per_share(bk["ask"])
-                s3["hedges"] += 1
-                log(f"[{w['slug']}] sharpe_v3 HEDGE {side} {qty:.1f} @ {bk['ask']:.3f}")
-    pairs = min(s3["shares_up"], s3["shares_down"])
-    if pairs >= 10 and elapsed <= 285:
-        sell_net = (bu["bid"] + bd["bid"] - fee_per_share(bu["bid"]) - fee_per_share(bd["bid"]))
-        if sell_net >= 1.01:
-            qty = min(pairs, bu["bid_sz"], bd["bid_sz"])
-            if qty >= 5:
-                s3["shares_up"] -= qty; s3["shares_down"] -= qty
-                s3["proceeds"] += qty * (bu["bid"] + bd["bid"])
-                s3["fees"] += qty * (fee_per_share(bu["bid"]) + fee_per_share(bd["bid"]))
-                s3["exits"] += 1
-
-    # 9) mm_v3 (2026-12-18): mid-3c, band 0.35-0.65, imbalance stop 15,
-    #    requote 30s, cap 30/side.
-    m3 = w.setdefault("mm_v3", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
-                                "fees": 0.0, "est_rebate": 0.0, "fills": 0,
-                                "quote_up": None, "quote_down": None, "quote_ts": 0})
-    if 15 <= elapsed <= 240:
-        if now - m3["quote_ts"] >= 30:
-            imb = m3["shares_up"] - m3["shares_down"]
+    if False:  # disabled 2026-12-25 Reese: judged negative past 100 windows
+        # 8) sharpe_v3 (2026-12-18): only trade balanced-likely windows.
+        #    Evidence: balanced windows profit (sharpe_small +$55/77, mm_v2
+        #    +$19.75/8), one-sided windows are the entire loss. So: quote 49c
+        #    only in first 120s and only while both mids in [0.40,0.60],
+        #    imbalance stop at 10, hedge naked>=10 after 120s if ask<=0.53,
+        #    cap 30/side.
+        s3 = w.setdefault("sharpe_v3", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
+                                        "fees": 0.0, "proceeds": 0.0, "est_rebate": 0.0,
+                                        "fills": 0, "exits": 0, "hedges": 0})
+        mid_u3 = (bu["bid"] + bu["ask"]) / 2
+        mid_d3 = (bd["bid"] + bd["ask"]) / 2
+        if elapsed <= 120 and 0.40 <= mid_u3 <= 0.60 and 0.40 <= mid_d3 <= 0.60:
+            imb = s3["shares_up"] - s3["shares_down"]
             for side, bk in (("up", bu), ("down", bd)):
-                mid = (bk["bid"] + bk["ask"]) / 2
-                heavy = (side == "up" and imb >= 15) or (side == "down" and imb <= -15)
-                m3[f"quote_{side}"] = (round(mid - 0.03, 3)
-                    if (not heavy and m3[f"shares_{side}"] < 30 and 0.35 <= mid <= 0.65)
-                    else None)
-            m3["quote_ts"] = now
-        for side, bk in (("up", bu), ("down", bd)):
-            q = m3[f"quote_{side}"]; held = m3[f"shares_{side}"]
-            if q is not None and held < 30 and bk["ask"] <= q:
-                qty = min(30 - held, bk["ask_sz"], 15.0)
-                if qty >= 1:
-                    m3[f"shares_{side}"] += qty
-                    m3["cost"] += qty * q
-                    m3["est_rebate"] += qty * fee_per_share(q) * 0.2
-                    m3["fills"] += 1
-                    if m3[f"shares_{side}"] >= 30:
-                        m3[f"quote_{side}"] = None
+                held = s3[f"shares_{side}"]
+                heavy = (side == "up" and imb >= 10) or (side == "down" and imb <= -10)
+                if not heavy and held < 30 and bk["ask"] <= 0.49:
+                    qty = min(30 - held, bk["ask_sz"], 15.0)
+                    if qty >= 1:
+                        s3[f"shares_{side}"] += qty
+                        s3["cost"] += qty * 0.49
+                        s3["est_rebate"] += qty * fee_per_share(0.49) * 0.2
+                        s3["fills"] += 1
+        imb = s3["shares_up"] - s3["shares_down"]
+        if elapsed >= 120 and abs(imb) >= 10 and elapsed <= 270:
+            side, bk = ("down", bd) if imb > 0 else ("up", bu)
+            if bk["ask"] <= 0.53:
+                qty = min(abs(imb), bk["ask_sz"])
+                if qty >= 5:
+                    s3[f"shares_{side}"] += qty
+                    s3["cost"] += qty * bk["ask"]
+                    s3["fees"] += qty * fee_per_share(bk["ask"])
+                    s3["hedges"] += 1
+                    log(f"[{w['slug']}] sharpe_v3 HEDGE {side} {qty:.1f} @ {bk['ask']:.3f}")
+        pairs = min(s3["shares_up"], s3["shares_down"])
+        if pairs >= 10 and elapsed <= 285:
+            sell_net = (bu["bid"] + bd["bid"] - fee_per_share(bu["bid"]) - fee_per_share(bd["bid"]))
+            if sell_net >= 1.01:
+                qty = min(pairs, bu["bid_sz"], bd["bid_sz"])
+                if qty >= 5:
+                    s3["shares_up"] -= qty; s3["shares_down"] -= qty
+                    s3["proceeds"] += qty * (bu["bid"] + bd["bid"])
+                    s3["fees"] += qty * (fee_per_share(bu["bid"]) + fee_per_share(bd["bid"]))
+                    s3["exits"] += 1
+
+        # 9) mm_v3 (2026-12-18): mid-3c, band 0.35-0.65, imbalance stop 15,
+        #    requote 30s, cap 30/side.
+        m3 = w.setdefault("mm_v3", {"shares_up": 0.0, "shares_down": 0.0, "cost": 0.0,
+                                    "fees": 0.0, "est_rebate": 0.0, "fills": 0,
+                                    "quote_up": None, "quote_down": None, "quote_ts": 0})
+        if 15 <= elapsed <= 240:
+            if now - m3["quote_ts"] >= 30:
+                imb = m3["shares_up"] - m3["shares_down"]
+                for side, bk in (("up", bu), ("down", bd)):
+                    mid = (bk["bid"] + bk["ask"]) / 2
+                    heavy = (side == "up" and imb >= 15) or (side == "down" and imb <= -15)
+                    m3[f"quote_{side}"] = (round(mid - 0.03, 3)
+                        if (not heavy and m3[f"shares_{side}"] < 30 and 0.35 <= mid <= 0.65)
+                        else None)
+                m3["quote_ts"] = now
+            for side, bk in (("up", bu), ("down", bd)):
+                q = m3[f"quote_{side}"]; held = m3[f"shares_{side}"]
+                if q is not None and held < 30 and bk["ask"] <= q:
+                    qty = min(30 - held, bk["ask_sz"], 15.0)
+                    if qty >= 1:
+                        m3[f"shares_{side}"] += qty
+                        m3["cost"] += qty * q
+                        m3["est_rebate"] += qty * fee_per_share(q) * 0.2
+                        m3["fills"] += 1
+                        if m3[f"shares_{side}"] >= 30:
+                            m3[f"quote_{side}"] = None
 
 def settle_window(w):
     m = fetch_market(w["ts"])
