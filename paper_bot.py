@@ -304,19 +304,20 @@ def trade_window(w, now):
         if elapsed > 270:
             ud["done"] = True  # window passed with no 30-40c side; record as no-trade
 
-    # 3b) underdog_hi: only 36-40c band, $20 once per window
-    uh = w.setdefault("underdog_hi", {"done": False, "side": None, "shares": 0.0,
-                                      "cost": 0.0, "fees": 0.0})
-    if not uh["done"] and elapsed >= 30:
-        for side, bk in (("up", bu), ("down", bd)):
-            if 0.36 <= bk["ask"] <= 0.40:
-                qty = 20.0 / bk["ask"]
-                uh.update(done=True, side=side, shares=qty,
-                          cost=20.0, fees=qty * fee_per_share(bk["ask"]))
-                log(f"[{w['slug']}] underdog_hi buy {side} {qty:.1f} @ {bk['ask']:.3f} ($20)")
-                break
-        if elapsed > 270:
-            uh["done"] = True
+    if False:  # disabled 2026-12-26 Reese: underdog_hi judged negative (258w -$25 vs control +$172)
+        # 3b) underdog_hi: only 36-40c band, $20 once per window
+        uh = w.setdefault("underdog_hi", {"done": False, "side": None, "shares": 0.0,
+                                          "cost": 0.0, "fees": 0.0})
+        if not uh["done"] and elapsed >= 30:
+            for side, bk in (("up", bu), ("down", bd)):
+                if 0.36 <= bk["ask"] <= 0.40:
+                    qty = 20.0 / bk["ask"]
+                    uh.update(done=True, side=side, shares=qty,
+                              cost=20.0, fees=qty * fee_per_share(bk["ask"]))
+                    log(f"[{w['slug']}] underdog_hi buy {side} {qty:.1f} @ {bk['ask']:.3f} ($20)")
+                    break
+            if elapsed > 270:
+                uh["done"] = True
 
     if False:  # disabled 2026-12-25 Reese: judged negative past 100 windows
         # 3c) underdog_tp: 30-40c entry, take profit selling all at bid >= 60c
