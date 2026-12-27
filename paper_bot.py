@@ -159,6 +159,10 @@ def new_window(ts, m):
         # edge was resting bid 0.99 on leading side in last ~30s (+0.84%/$).
         "late99": {"done": False, "side": None, "shares": 0.0, "cost": 0.0,
                    "fees": 0.0, "placed": False},
+        # underdog_real (2026-12-27): underdog with 3s execution delay and
+        # depth-limited fill at the then-current ask (near-real-money).
+        "underdog_real": {"done": False, "side": None, "shares": 0.0, "cost": 0.0,
+                          "fees": 0.0, "pending": None, "signal_ask": None},
         # underdog_hi (2026-12-21): ledger split showed 36-40c entries +$420/130
         # windows vs 30-33c -$294/61; test only the high band, same $20 entry.
         "underdog_hi": {"done": False, "side": None, "shares": 0.0, "cost": 0.0, "fees": 0.0},
@@ -327,6 +331,27 @@ def trade_window(w, now):
                 log(f"[{w['slug']}] late99 fill {l9['side']} {qty:.1f} @ 0.99 ($20)")
         if elapsed > 293 and not l9["done"]:
             l9["done"] = True  # unfilled resting bid; record as no-trade
+
+
+    # 3e) underdog_real: signal like underdog, execute >=3s later at live ask,
+    # depth-limited (partial fill if ask_sz small), $20 cap, real fees.
+    ur = w.setdefault("underdog_real", {"done": False, "side": None, "shares": 0.0,
+                                        "cost": 0.0, "fees": 0.0, "pending": None,
+                                        "signal_ask": None})
+    if not ur["done"]:
+        if ur["pending"] is None and elapsed >= 30:
+            for side, bk in (("up", bu), ("down", bd)):
+                if 0.30 <= bk["ask"] <= 0.40:
+                    ur.update(pending=now + 3, side=side, signal_ask=bk["ask"])
+                    break
+            if elapsed > 270:
+                ur["done"] = True
+        elif ur["pending"] is not None and now >= ur["pending"]:
+            bk = bu if ur["side"] == "up" else bd
+            qty = min(20.0 / bk["ask"], bk["ask_sz"])
+            ur.update(done=True, shares=qty, cost=qty * bk["ask"],
+                      fees=qty * fee_per_share(bk["ask"]))
+            log(f"[{w['slug']}] underdog_real buy {ur['side']} {qty:.1f} @ {bk['ask']:.3f} (signal {ur['signal_ask']:.3f})")
 
     if False:  # disabled 2026-12-26 Reese: underdog_hi judged negative (258w -$25 vs control +$172)
         # 3b) underdog_hi: only 36-40c band, $20 once per window
@@ -630,7 +655,7 @@ def settle_window(w):
     ud = w["underdog"]
     payout = ud["shares"] if (ud["side"] == outcome) else 0.0
     rec["underdog"] = {**ud, "payout": payout, "pnl": payout - ud["cost"] - ud["fees"]}
-    for strat in ("underdog_hi", "underdog_tp", "spot_lead", "late99"):
+    for strat in ("underdog_hi", "underdog_tp", "spot_lead", "late99", "underdog_real"):
         s = w.get(strat) or {"done": True, "side": None, "shares": 0.0, "cost": 0.0,
                              "fees": 0.0, "proceeds": 0.0, "exited": False}
         payout = 0.0 if s.get("exited") else (s["shares"] if s["side"] == outcome else 0.0)
