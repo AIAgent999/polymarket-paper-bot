@@ -155,6 +155,10 @@ def new_window(ts, m):
                      "est_rebate": 0.0, "fills": 0, "quote_up": None, "quote_down": None,
                      "quote_ts": 0},
         "underdog": {"done": False, "side": None, "shares": 0.0, "cost": 0.0, "fees": 0.0},
+        # late99 (2026-12-27): pmclone study of 3530 wallets - only durable
+        # edge was resting bid 0.99 on leading side in last ~30s (+0.84%/$).
+        "late99": {"done": False, "side": None, "shares": 0.0, "cost": 0.0,
+                   "fees": 0.0, "placed": False},
         # underdog_hi (2026-12-21): ledger split showed 36-40c entries +$420/130
         # windows vs 30-33c -$294/61; test only the high band, same $20 entry.
         "underdog_hi": {"done": False, "side": None, "shares": 0.0, "cost": 0.0, "fees": 0.0},
@@ -303,6 +307,26 @@ def trade_window(w, now):
                 break
         if elapsed > 270:
             ud["done"] = True  # window passed with no 30-40c side; record as no-trade
+
+
+    # 3d) late99: last 30s, resting bid 0.99 on leading side (bid>=0.98),
+    # fill assumed when a later poll shows ask<=0.99; maker, no fee, $20 cap.
+    l9 = w.setdefault("late99", {"done": False, "side": None, "shares": 0.0,
+                                 "cost": 0.0, "fees": 0.0, "placed": False})
+    if not l9["done"] and elapsed >= 270:
+        if not l9["placed"]:
+            for side, bk in (("up", bu), ("down", bd)):
+                if bk["bid"] >= 0.98:
+                    l9.update(placed=True, side=side)
+                    break
+        elif l9["side"]:
+            bk = bu if l9["side"] == "up" else bd
+            if bk["ask"] <= 0.99:
+                qty = 20.0 / 0.99
+                l9.update(done=True, shares=qty, cost=20.0, fees=0.0)
+                log(f"[{w['slug']}] late99 fill {l9['side']} {qty:.1f} @ 0.99 ($20)")
+        if elapsed > 293 and not l9["done"]:
+            l9["done"] = True  # unfilled resting bid; record as no-trade
 
     if False:  # disabled 2026-12-26 Reese: underdog_hi judged negative (258w -$25 vs control +$172)
         # 3b) underdog_hi: only 36-40c band, $20 once per window
@@ -606,7 +630,7 @@ def settle_window(w):
     ud = w["underdog"]
     payout = ud["shares"] if (ud["side"] == outcome) else 0.0
     rec["underdog"] = {**ud, "payout": payout, "pnl": payout - ud["cost"] - ud["fees"]}
-    for strat in ("underdog_hi", "underdog_tp", "spot_lead"):
+    for strat in ("underdog_hi", "underdog_tp", "spot_lead", "late99"):
         s = w.get(strat) or {"done": True, "side": None, "shares": 0.0, "cost": 0.0,
                              "fees": 0.0, "proceeds": 0.0, "exited": False}
         payout = 0.0 if s.get("exited") else (s["shares"] if s["side"] == outcome else 0.0)
