@@ -155,6 +155,8 @@ def new_window(ts, m):
                      "est_rebate": 0.0, "fills": 0, "quote_up": None, "quote_down": None,
                      "quote_ts": 0},
         "underdog": {"done": False, "side": None, "shares": 0.0, "cost": 0.0, "fees": 0.0},
+        # underdog_lo (2026-12-29 Reese): only 30-34c band, $2.5 -- band split showed cheapest entries best
+        "underdog_lo": {"done": False, "side": None, "shares": 0.0, "cost": 0.0, "fees": 0.0},
         # late99 (2026-12-27): pmclone study of 3530 wallets - only durable
         # edge was resting bid 0.99 on leading side in last ~30s (+0.84%/$).
         "late99": {"done": False, "side": None, "shares": 0.0, "cost": 0.0,
@@ -332,6 +334,20 @@ def trade_window(w, now):
         if elapsed > 293 and not l9["done"]:
             l9["done"] = True  # unfilled resting bid; record as no-trade
 
+
+    # 3f) underdog_lo (2026-12-29): only 30-34c band, $2.5 once per window
+    ul = w.setdefault("underdog_lo", {"done": False, "side": None, "shares": 0.0,
+                                      "cost": 0.0, "fees": 0.0})
+    if not ul["done"] and elapsed >= 30:
+        for side, bk in (("up", bu), ("down", bd)):
+            if 0.30 <= bk["ask"] <= 0.34:
+                qty = 2.5 / bk["ask"]
+                ul.update(done=True, side=side, shares=qty,
+                          cost=2.5, fees=qty * fee_per_share(bk["ask"]))
+                log(f"[{w['slug']}] underdog_lo buy {side} {qty:.1f} @ {bk['ask']:.3f} ($2.5)")
+                break
+        if elapsed > 270:
+            ul["done"] = True
 
     # 3e) underdog_real: signal like underdog, execute >=3s later at live ask,
     # depth-limited (partial fill if ask_sz small), $20 cap, real fees.
@@ -655,7 +671,7 @@ def settle_window(w):
     ud = w["underdog"]
     payout = ud["shares"] if (ud["side"] == outcome) else 0.0
     rec["underdog"] = {**ud, "payout": payout, "pnl": payout - ud["cost"] - ud["fees"]}
-    for strat in ("underdog_hi", "underdog_tp", "spot_lead", "late99", "underdog_real"):
+    for strat in ("underdog_hi", "underdog_tp", "spot_lead", "late99", "underdog_real", "underdog_lo"):
         s = w.get(strat) or {"done": True, "side": None, "shares": 0.0, "cost": 0.0,
                              "fees": 0.0, "proceeds": 0.0, "exited": False}
         payout = 0.0 if s.get("exited") else (s["shares"] if s["side"] == outcome else 0.0)
