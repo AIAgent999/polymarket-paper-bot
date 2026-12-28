@@ -299,14 +299,14 @@ def trade_window(w, now):
                         if mm[f"shares_{side}"] >= 50:
                             mm[f"quote_{side}"] = None
 
-    # 3) underdog: tweet claim, $20 once per window
+    # 3) underdog: tweet claim, $2.5 once per window (was $20, Reese 2026-12-29)
     ud = w["underdog"]
     if not ud["done"] and elapsed >= 30:
         for side, bk in (("up", bu), ("down", bd)):
             if 0.30 <= bk["ask"] <= 0.40:
-                qty = 20.0 / bk["ask"]
+                qty = 2.5 / bk["ask"]
                 ud.update(done=True, side=side, shares=qty,
-                          cost=20.0, fees=qty * fee_per_share(bk["ask"]))
+                          cost=2.5, fees=qty * fee_per_share(bk["ask"]))
                 log(f"[{w['slug']}] underdog buy {side} {qty:.1f} @ {bk['ask']:.3f} ($20)")
                 break
         if elapsed > 270:
@@ -348,7 +348,7 @@ def trade_window(w, now):
                 ur["done"] = True
         elif ur["pending"] is not None and now >= ur["pending"]:
             bk = bu if ur["side"] == "up" else bd
-            qty = min(20.0 / bk["ask"], bk["ask_sz"])
+            qty = min(2.5 / bk["ask"], bk["ask_sz"])
             ur.update(done=True, shares=qty, cost=qty * bk["ask"],
                       fees=qty * fee_per_share(bk["ask"]))
             log(f"[{w['slug']}] underdog_real buy {ur['side']} {qty:.1f} @ {bk['ask']:.3f} (signal {ur['signal_ask']:.3f})")
