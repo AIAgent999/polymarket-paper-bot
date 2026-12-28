@@ -159,7 +159,7 @@ def new_window(ts, m):
         # edge was resting bid 0.99 on leading side in last ~30s (+0.84%/$).
         "late99": {"done": False, "side": None, "shares": 0.0, "cost": 0.0,
                    "fees": 0.0, "placed": False},
-        # underdog_real (2026-12-27): underdog with 3s execution delay and
+        # underdog_real (2026-12-27, delay 3s->1s 2026-12-29): underdog with 1s execution delay and
         # depth-limited fill at the then-current ask (near-real-money).
         "underdog_real": {"done": False, "side": None, "shares": 0.0, "cost": 0.0,
                           "fees": 0.0, "pending": None, "signal_ask": None},
@@ -342,7 +342,7 @@ def trade_window(w, now):
         if ur["pending"] is None and elapsed >= 30:
             for side, bk in (("up", bu), ("down", bd)):
                 if 0.30 <= bk["ask"] <= 0.40:
-                    ur.update(pending=now + 3, side=side, signal_ask=bk["ask"])
+                    ur.update(pending=now + 1, side=side, signal_ask=bk["ask"])
                     break
             if elapsed > 270:
                 ur["done"] = True
